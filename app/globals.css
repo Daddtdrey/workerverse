@@ -1,0 +1,52 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-ink: #1f1235;
+  --color-soft: #5d5376;
+  --color-line: #e0d8f0;
+  --color-mist: #f7f4fd;
+  --color-lilac: #ebe2ff;
+  --color-royal: #5a27b8;
+  --color-royal-deep: #421a90;
+  --color-night: #2a0d63;
+  --color-sun: #ffc533;
+  --color-good: #146c43;
+  --color-bad: #b3261e;
+  --font-sans: var(--font-body), system-ui, sans-serif;
+  --font-display: var(--font-heading), system-ui, sans-serif;
+}
+
+@layer base {
+  html { color-scheme: light; }
+  body { @apply bg-mist text-ink antialiased; }
+  h1, h2, h3 { @apply font-display font-bold text-balance; }
+  h1 { @apply text-4xl leading-tight tracking-tight sm:text-5xl; }
+  h2 { @apply text-2xl leading-snug tracking-tight; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--color-royal); outline-offset: 2px; }
+}
+
+@layer components {
+  .page { @apply mx-auto w-full max-w-5xl px-5 py-10 sm:py-14; }
+  .page-narrow { @apply mx-auto w-full max-w-xl px-5 py-10 sm:py-14; }
+  .btn { @apply inline-flex min-h-11 items-center justify-center rounded-lg bg-royal px-5 py-2 text-center font-semibold text-white hover:bg-royal-deep disabled:opacity-60; }
+  .btn-sun { @apply inline-flex min-h-11 items-center justify-center rounded-lg bg-sun px-5 py-2 text-center font-semibold text-ink hover:brightness-95; }
+  .btn-outline { @apply inline-flex min-h-11 items-center justify-center rounded-lg border border-white px-5 py-2 text-center font-semibold hover:bg-night; }
+  .btn-quiet { @apply inline-flex min-h-11 items-center justify-center rounded-lg border border-line bg-white px-4 py-2 text-center font-semibold hover:bg-mist; }
+  .link { @apply font-semibold text-royal underline underline-offset-4 hover:text-royal-deep; }
+  .field { @apply block w-full min-h-11 rounded-lg border border-[#8d80a8] bg-white px-3 py-2 text-base; }
+  .label { @apply mb-1.5 block font-semibold; }
+  .hint { @apply mb-1.5 block text-sm text-soft; }
+  .on-dark :focus-visible { outline-color: var(--color-sun); }
+  .panel { @apply rounded-2xl border border-line bg-white p-5 sm:p-7; }
+  .rows { @apply divide-y divide-line rounded-2xl border border-line bg-white; }
+  .rows > li { @apply px-5 sm:px-7; }
+  .icon-tile { @apply flex size-12 shrink-0 items-center justify-center rounded-xl bg-lilac text-royal; }
+}
+
+/* The hero's talents travel slowly around the worker; each one turns back so it stays upright. */
+@keyframes orbit { to { transform: rotate(360deg); } }
+.orbit-ring, .orbit-item { transform-box: view-box; animation: orbit 90s linear infinite; }
+.orbit-ring { transform-origin: center; }
+.orbit-item { transform-box: fill-box; transform-origin: center; animation-direction: reverse; }
+@media (prefers-reduced-motion: reduce) { .orbit-ring, .orbit-item { animation: none; } }
