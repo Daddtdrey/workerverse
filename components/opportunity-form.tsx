@@ -4,7 +4,7 @@ import { CATEGORIES, JOB_TYPES, OPPORTUNITY_STATUSES } from '@/lib/options.ts';
 import { ActionForm } from './form.tsx';
 import { Field, Select, TextArea } from './ui.tsx';
 
-export function OpportunityForm({ item }: { item?: ReturnType<typeof getOpportunityForAdmin> }) {
+export function OpportunityForm({ item }: { item?: Awaited<ReturnType<typeof getOpportunityForAdmin>> }) {
   return (
     <ActionForm action={opportunityAction} submit={item ? 'Save changes' : 'Save opportunity'}>
       {item && <input type="hidden" name="id" value={item.id} />}

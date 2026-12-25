@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createWorker, saveProfile } from '../lib/accounts.ts';
-import { getDb, transaction } from '../lib/db.ts';
+import { getDb } from '../lib/db.ts';
 import { saveOpportunity } from '../lib/opportunities.ts';
 
 if (existsSync('.env.local')) process.loadEnvFile('.env.local');
@@ -58,16 +58,18 @@ const APPLICATIONS: Application[] = [
   [8, 10, 'declined', 'I can edit simple clips in CapCut.'],
 ];
 
-const db = getDb();
+const db = await getDb();
 const demoJobs = `SELECT id FROM opportunities WHERE employer_note LIKE '${TAG}%'`;
 const demoUsers = `SELECT id FROM users WHERE email LIKE '%${DOMAIN}'`;
 
-function remove() {
-  transaction(db, () => {
-    db.exec(`DELETE FROM outbox WHERE recipient LIKE '%${DOMAIN}'`);
-    db.exec(`DELETE FROM applications WHERE opportunity_id IN (${demoJobs}) OR user_id IN (${demoUsers})`);
-    db.exec(`DELETE FROM opportunities WHERE id IN (${demoJobs})`);
-    db.exec(`DELETE FROM users WHERE id IN (${demoUsers})`);
+async function remove() {
+  await db.transaction(async (tx) => {
+    await tx.exec(`DELETE FROM outbox WHERE recipient LIKE '%${DOMAIN}'`);
+    await tx.exec(`DELETE FROM applications WHERE opportunity_id IN (${demoJobs}) OR user_id IN (${demoUsers})`);
+    await tx.exec(`DELETE FROM opportunities WHERE id IN (${demoJobs})`);
+    for (const table of ['profiles', 'sessions', 'password_resets'])
+      await tx.exec(`DELETE FROM ${table} WHERE user_id IN (${demoUsers})`);
+    await tx.exec(`DELETE FROM users WHERE id IN (${demoUsers})`);
   });
 }
 
@@ -83,27 +85,27 @@ async function add() {
   for (const [i, [name, category, skills, area, availability, expected_pay, bio]] of PEOPLE.entries()) {
     const email = name.split(' ')[0].toLowerCase() + DOMAIN;
     const { id } = must(await createWorker(db, { name, email, password, dob: `${1998 + (i % 8)}-0${1 + (i % 9)}-15` }));
-    must(saveProfile(db, id, {
+    must(await saveProfile(db, id, {
       phone: `0700 000 00${String(i + 1).padStart(2, '0')}`, area, categories: [category], skills, bio, availability, expected_pay,
       links: i % 2 ? '' : 'https://example.com/my-work',
     }));
-    db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run(daysAgo(20 - i), id);
+    await db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run(daysAgo(20 - i), id);
     people.push(id);
   }
   // Added last to first, so the first job in the list above shows at the top of the site.
   const jobs: number[] = [];
   for (let i = JOBS.length - 1; i >= 0; i--) {
     const [title, category, job_type, area, pay, hours, description, beginner_friendly, status] = JOBS[i];
-    const { id } = must(saveOpportunity(db, {
+    const { id } = must(await saveOpportunity(db, {
       title, category, job_type, area, pay, hours, description, beginner_friendly, status,
       employer_note: `${TAG} Made-up job for previewing the site. There is no real employer.`,
     }));
-    db.prepare('UPDATE opportunities SET created_at = ? WHERE id = ?').run(daysAgo(i / 2), id);
+    await db.prepare('UPDATE opportunities SET created_at = ? WHERE id = ?').run(daysAgo(i / 2), id);
     jobs[i] = id;
   }
   // Written directly rather than through apply(), so no emails go out.
   for (const [person, job, status, note] of APPLICATIONS)
-    db.prepare('INSERT INTO applications (opportunity_id, user_id, note, status, created_at) VALUES (?, ?, ?, ?, ?)').run(
+    await db.prepare('INSERT INTO applications (opportunity_id, user_id, note, status, created_at) VALUES (?, ?, ?, ?, ?)').run(
       jobs[job], people[person], note, status, daysAgo(job / 3),
     );
   console.log(`Added ${JOBS.length} jobs, ${PEOPLE.length} workers and ${APPLICATIONS.length} applications.`);
@@ -112,19 +114,19 @@ async function add() {
 
 const live = process.env.SITE_URL && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(process.env.SITE_URL);
 if (process.argv.includes('--remove')) {
-  remove();
+  await remove();
   console.log('Demo data removed.');
-} else if (live || process.env.NODE_ENV === 'production') {
+} else if (live || process.env.TURSO_DATABASE_URL || process.env.NODE_ENV === 'production') {
   console.error('This looks like the live site, so no demo data was added.');
   process.exitCode = 1;
-} else if (db.prepare(`${demoUsers} UNION ALL ${demoJobs}`).get()) {
+} else if (await db.prepare(`${demoUsers} UNION ALL ${demoJobs}`).get()) {
   console.error('Demo data is already there. To start again, first run: npm run demo-data -- --remove');
   process.exitCode = 1;
 } else {
   try {
     await add();
   } catch (error) {
-    remove();
+    await remove();
     throw error;
   }
 }

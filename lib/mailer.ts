@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { getDb } from './db.ts';
-import { sendDue, type OutgoingEmail } from './emails.ts';
+import { DECISION_DELAY, sendDue, type OutgoingEmail } from './emails.ts';
 
 const { SMTP_HOST, SMTP_USER, SMTP_PASSWORD, EMAIL_FROM } = process.env;
 const port = Number(process.env.SMTP_PORT || 465);
@@ -33,8 +33,15 @@ async function saveToFile({ to, subject, text }: OutgoingEmail) {
 export async function flushOutbox() {
   if (!transport && production) return; // Stays queued until email is set up.
   try {
-    await sendDue(getDb(), (email) => (transport ? transport.sendMail({ from: EMAIL_FROM, ...email }) : saveToFile(email)));
+    await sendDue(await getDb(), (email) => (transport ? transport.sendMail({ from: EMAIL_FROM, ...email }) : saveToFile(email)));
   } catch (error) {
     console.error('Could not process the email queue:', error);
   }
+}
+
+/** Sends a decision once its undo window ends. Needed where no timer keeps running between requests, such as Vercel. */
+export async function flushAfterDecision() {
+  if (!process.env.VERCEL) return flushOutbox();
+  await new Promise((resolve) => setTimeout(resolve, DECISION_DELAY + 1000));
+  await flushOutbox();
 }

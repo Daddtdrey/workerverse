@@ -12,7 +12,7 @@ export const metadata: Metadata = { title: 'My profile' };
 
 export default async function ProfilePage({ searchParams }: PageProps<'/profile'>) {
   const user = await requireWorker();
-  const profile = getProfile(getDb(), user.id);
+  const profile = await getProfile(await getDb(), user.id);
   return (
     <div className="page-narrow">
       <h1>{profile ? 'My profile' : `Welcome, ${user.name.split(' ')[0]}`}</h1>

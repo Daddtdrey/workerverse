@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createClient, type InStatement, type ResultSet } from '@libsql/client/web';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -75,30 +76,111 @@ CREATE TABLE IF NOT EXISTS applications (
 ) STRICT;
 `;
 
-export function openDb(file: string): DatabaseSync {
+export type Value = string | number | null;
+export type Row = Record<string, Value>;
+type Statement = {
+  get(...args: Value[]): Promise<Row | undefined>;
+  all(...args: Value[]): Promise<Row[]>;
+  run(...args: Value[]): Promise<{ changes: number }>;
+};
+export type Db = {
+  prepare(sql: string): Statement;
+  exec(sql: string): Promise<void>;
+  /** Runs work as one unit: all of it is saved, or none of it. Inside, use only the `tx` it is given. */
+  transaction<T>(work: (tx: Db) => Promise<T>): Promise<T>;
+};
+
+/** A database file on this computer. Calls take turns, so nothing slips into the middle of a transaction. */
+export async function openFile(file: string): Promise<Db> {
   if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
-  db.exec(SCHEMA);
-  return db;
+  const raw = new DatabaseSync(file);
+  raw.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  raw.exec(SCHEMA);
+
+  const plain = (row?: object) => row && ({ ...row } as Row); // React only accepts ordinary objects.
+  let last: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(work: () => T | Promise<T>): Promise<T> => {
+    const result = last.then(work);
+    last = result.catch(() => {});
+    return result;
+  };
+  const connect = (run: typeof inTurn, transaction: Db['transaction']): Db => ({
+    prepare: (sql) => ({
+      get: (...args) => run(() => plain(raw.prepare(sql).get(...args))),
+      all: (...args) => run(() => raw.prepare(sql).all(...args).map((row) => plain(row)!)),
+      run: (...args) => run(() => ({ changes: Number(raw.prepare(sql).run(...args).changes) })),
+    }),
+    exec: (sql) => run(() => raw.exec(sql)),
+    transaction,
+  });
+  const tx = connect(async (work) => work(), (work) => work(tx));
+  return connect(inTurn, (work) =>
+    inTurn(async () => {
+      raw.exec('BEGIN IMMEDIATE');
+      try {
+        const result = await work(tx);
+        raw.exec('COMMIT');
+        return result;
+      } catch (error) {
+        raw.exec('ROLLBACK');
+        throw error;
+      }
+    }),
+  );
 }
 
-/** Runs synchronous work as one unit: all of it is saved, or none of it. */
-export function transaction<T>(db: DatabaseSync, work: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+/** An online Turso database, for hosts without a permanent disk, such as Vercel. */
+export async function openRemote(url: string, authToken?: string): Promise<Db> {
+  const client = createClient({ url, authToken });
+  type Runner = { execute(statement: InStatement): Promise<ResultSet>; executeMultiple(sql: string): Promise<void> };
+  const connect = (runner: Runner, transaction: Db['transaction']): Db => {
+    const execute = (sql: string, args: Value[]) =>
+      runner.execute({ sql, args: args.map((a) => (Number.isSafeInteger(a) ? BigInt(a as number) : a)) });
+    const all = async (sql: string, args: Value[]) => {
+      const { columns, rows } = await execute(sql, args);
+      return rows.map((row) => Object.fromEntries(columns.map((name, i) => [name, row[i]])) as Row);
+    };
+    return {
+      prepare: (sql) => ({
+        get: async (...args) => (await all(sql, args))[0],
+        all: (...args) => all(sql, args),
+        run: async (...args) => ({ changes: (await execute(sql, args)).rowsAffected }),
+      }),
+      exec: (sql) => runner.executeMultiple(sql),
+      transaction,
+    };
+  };
+  await client.executeMultiple(SCHEMA);
+  return connect(client, async (work) => {
+    const open = await client.transaction('write');
+    try {
+      const tx = connect(open, (inner) => inner(tx));
+      const result = await work(tx);
+      await open.commit();
+      return result;
+    } finally {
+      open.close(); // Undoes everything if it was not committed.
+    }
+  });
+}
+
+function connect() {
+  const { TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, DATABASE_PATH, VERCEL } = process.env;
+  if (TURSO_DATABASE_URL) return openRemote(TURSO_DATABASE_URL, TURSO_AUTH_TOKEN);
+  if (VERCEL) throw new Error('No database is connected. In Vercel, open Storage, add Turso, connect it to this project and redeploy.');
+  return openFile(DATABASE_PATH || path.join(process.cwd(), 'data', 'workers-universe.db'));
 }
 
 // Kept on globalThis so hot reloads in development reuse one connection.
-const store = globalThis as typeof globalThis & { __wuDb?: DatabaseSync };
+const store = globalThis as typeof globalThis & { __wuDb?: Promise<Db> };
 
-export function getDb(): DatabaseSync {
-  return (store.__wuDb ??= openDb(process.env.DATABASE_PATH || path.join(process.cwd(), 'data', 'workers-universe.db')));
+export function getDb(): Promise<Db> {
+  if (!store.__wuDb) {
+    const opening = Promise.resolve().then(connect);
+    store.__wuDb = opening;
+    opening.catch(() => {
+      if (store.__wuDb === opening) store.__wuDb = undefined; // Try again on the next request.
+    });
+  }
+  return store.__wuDb;
 }

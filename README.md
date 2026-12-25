@@ -20,7 +20,18 @@ Copy `.env.example` to `.env.local` for settings. The "Hire talent" page stays h
 
 Password resets, application confirmations and decisions are queued in the database, then sent through any SMTP
 provider set in `.env.local`. Without one, development saves emails as text files in `data/emails`. Failed sends are
-retried for up to 24 hours. Decisions wait 5 minutes so an admin can undo them. In production, `SITE_URL` is required.
+retried for up to 48 hours. Decisions wait 2 minutes so an admin can undo them. In production, `SITE_URL` is required.
+
+## Put it on Vercel
+
+1. In the Vercel project, open Storage, add Turso, choose the Ireland region and connect it to the project. This sets
+   `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. Without them the deployment stops with an explanation.
+2. In Settings, Environment Variables, add `SETUP_CODE` with at least 16 random characters. Add the `SMTP_` settings and
+   `EMAIL_FROM` when you have an email account, and `SITE_URL` if you use your own domain.
+3. Redeploy, open `/setup` on the live site and create the admin account. Then delete `SETUP_CODE`.
+
+Functions run in Dublin (`vercel.json`), so keep the database in Ireland. Failed emails are retried whenever another
+email is sent, and once a day.
 
 ## Check it
 
@@ -35,4 +46,5 @@ retried for up to 24 hours. Decisions wait 5 minutes so an admin can undo them. 
 - `lib/emails.ts`: the wording of every email, and the queue
 - `lib/options.ts`: talent types, job types and the minimum age
 - `app/`: pages, with form handling in `app/actions.ts`
-- `data/`: the SQLite database. It holds personal details, so back it up and never share or commit it.
+- `lib/db.ts`: the database, a file on your computer or Turso when online
+- `data/`: the SQLite database file. It holds personal details, so back it up and never share or commit it.

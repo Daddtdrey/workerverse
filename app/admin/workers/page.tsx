@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: 'Workers' };
 export default async function Workers({ searchParams }: PageProps<'/admin/workers'>) {
   await requireAdmin();
   const q = one((await searchParams).q);
-  const workers = listWorkers(getDb(), q);
+  const workers = await listWorkers(await getDb(), q);
   return (
     <div className="page">
       <h1>Workers</h1>

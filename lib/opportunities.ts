@@ -1,6 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
 import type { Failure } from './accounts.ts';
-import { transaction } from './db.ts';
+import type { Db } from './db.ts';
 import { emailApplicationSent, emailDecision } from './emails.ts';
 import {
   ADMIN_STATUSES, CATEGORIES, JOB_TYPES, OPPORTUNITY_STATUSES,
@@ -29,8 +28,8 @@ export type OpportunityInput = Omit<Opportunity, 'id' | 'created_at' | 'beginner
 
 const PUBLIC = 'id, title, category, job_type, area, pay, hours, description, beginner_friendly, status, created_at';
 
-export function listOpen(db: DatabaseSync, filter: { q?: string; category?: string; type?: string; area?: string } = {}) {
-  return db
+export async function listOpen(db: Db, filter: { q?: string; category?: string; type?: string; area?: string } = {}) {
+  const rows = await db
     .prepare(
       `SELECT ${PUBLIC} FROM opportunities
        WHERE status = 'open'
@@ -43,22 +42,22 @@ export function listOpen(db: DatabaseSync, filter: { q?: string; category?: stri
     .all(
       filter.q?.trim() ?? '', filter.area?.trim() ?? '',
       filter.category ?? '', filter.category ?? '', filter.type ?? '', filter.type ?? '',
-    )
-    .map((r) => ({ ...r }) as Opportunity);
+    );
+  return rows as Opportunity[];
 }
 
-export function getPublicOpportunity(db: DatabaseSync, id: number) {
-  const row = db.prepare(`SELECT ${PUBLIC} FROM opportunities WHERE id = ? AND status != 'draft'`).get(id);
+export async function getPublicOpportunity(db: Db, id: number) {
+  const row = await db.prepare(`SELECT ${PUBLIC} FROM opportunities WHERE id = ? AND status != 'draft'`).get(id);
   return row ? ({ ...row } as Opportunity) : null;
 }
 
-export function getOpportunityForAdmin(db: DatabaseSync, id: number) {
-  const row = db.prepare(`SELECT ${PUBLIC}, employer_note FROM opportunities WHERE id = ?`).get(id);
+export async function getOpportunityForAdmin(db: Db, id: number) {
+  const row = await db.prepare(`SELECT ${PUBLIC}, employer_note FROM opportunities WHERE id = ?`).get(id);
   return row ? ({ ...row } as Opportunity & { employer_note: string }) : null;
 }
 
-export function listForAdmin(db: DatabaseSync) {
-  return db
+export async function listForAdmin(db: Db) {
+  const rows = await db
     .prepare(
       `SELECT o.id, o.title, o.area, o.status, o.created_at,
          count(a.id) FILTER (WHERE a.status != 'withdrawn') AS applicants,
@@ -66,11 +65,11 @@ export function listForAdmin(db: DatabaseSync) {
        FROM opportunities o LEFT JOIN applications a ON a.opportunity_id = o.id
        GROUP BY o.id ORDER BY o.status = 'closed', o.id DESC`,
     )
-    .all()
-    .map((r) => ({ ...r }) as Pick<Opportunity, 'id' | 'title' | 'area' | 'status' | 'created_at'> & { applicants: number; waiting: number });
+    .all();
+  return rows as (Pick<Opportunity, 'id' | 'title' | 'area' | 'status' | 'created_at'> & { applicants: number; waiting: number })[];
 }
 
-export function saveOpportunity(db: DatabaseSync, input: OpportunityInput, id?: number): Failure | { id: number } {
+export async function saveOpportunity(db: Db, input: OpportunityInput, id?: number): Promise<Failure | { id: number }> {
   const required = [
     ['title', 'Give the opportunity a title.', 120],
     ['area', 'Enter where the work is.', 100],
@@ -95,7 +94,7 @@ export function saveOpportunity(db: DatabaseSync, input: OpportunityInput, id?: 
     text.description, input.beginner_friendly ? 1 : 0, input.status, note,
   ];
   if (id === undefined) {
-    const row = db
+    const row = await db
       .prepare(
         `INSERT INTO opportunities (title, category, job_type, area, pay, hours, description, beginner_friendly, status, employer_note, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
@@ -103,7 +102,7 @@ export function saveOpportunity(db: DatabaseSync, input: OpportunityInput, id?: 
       .get(...values, new Date().toISOString());
     return { id: Number(row!.id) };
   }
-  const { changes } = db
+  const { changes } = await db
     .prepare(
       `UPDATE opportunities SET title = ?, category = ?, job_type = ?, area = ?, pay = ?, hours = ?,
          description = ?, beginner_friendly = ?, status = ?, employer_note = ? WHERE id = ?`,
@@ -112,17 +111,17 @@ export function saveOpportunity(db: DatabaseSync, input: OpportunityInput, id?: 
   return changes ? { id } : { error: 'This opportunity no longer exists.' };
 }
 
-export function apply(db: DatabaseSync, userId: number, opportunityId: number, rawNote: string): Failure | { ok: true } {
+export async function apply(db: Db, userId: number, opportunityId: number, rawNote: string): Promise<Failure | { ok: true }> {
   const note = rawNote.trim();
   if (!note || note.length > 1000)
     return { error: 'Write a short note, up to 1,000 characters, on why you suit this work.', field: 'note' };
-  if (!db.prepare('SELECT 1 FROM profiles WHERE user_id = ?').get(userId))
+  if (!(await db.prepare('SELECT 1 FROM profiles WHERE user_id = ?').get(userId)))
     return { error: 'Finish your profile before you apply.' };
-  if (!db.prepare("SELECT 1 FROM opportunities WHERE id = ? AND status = 'open'").get(opportunityId))
+  if (!(await db.prepare("SELECT 1 FROM opportunities WHERE id = ? AND status = 'open'").get(opportunityId)))
     return { error: 'This opportunity is closed.' };
   // A worker who withdrew may apply again; any other existing application stays as it is.
-  const sent = transaction(db, () => {
-    const { changes } = db
+  const sent = await db.transaction(async (tx) => {
+    const { changes } = await tx
       .prepare(
         `INSERT INTO applications (opportunity_id, user_id, note, status, created_at) VALUES (?, ?, ?, 'submitted', ?)
          ON CONFLICT (opportunity_id, user_id) DO UPDATE
@@ -130,35 +129,35 @@ export function apply(db: DatabaseSync, userId: number, opportunityId: number, r
            WHERE applications.status = 'withdrawn'`,
       )
       .run(opportunityId, userId, note, new Date().toISOString());
-    if (changes) emailApplicationSent(db, userId, opportunityId);
+    if (changes) await emailApplicationSent(tx, userId, opportunityId);
     return changes === 1;
   });
   return sent ? { ok: true } : { error: 'You have already applied for this.' };
 }
 
-export function withdraw(db: DatabaseSync, userId: number, applicationId: number) {
-  return transaction(db, () => {
-    const { changes } = db
+export async function withdraw(db: Db, userId: number, applicationId: number) {
+  return db.transaction(async (tx) => {
+    const { changes } = await tx
       .prepare("UPDATE applications SET status = 'withdrawn' WHERE id = ? AND user_id = ? AND status IN ('submitted', 'shortlisted')")
       .run(applicationId, userId);
-    if (changes) emailDecision(db, applicationId);
+    if (changes) await emailDecision(tx, applicationId);
     return changes === 1;
   });
 }
 
-export function setApplicationStatus(db: DatabaseSync, applicationId: number, status: string) {
+export async function setApplicationStatus(db: Db, applicationId: number, status: string) {
   if (!(ADMIN_STATUSES as readonly string[]).includes(status)) return false;
-  return transaction(db, () => {
-    const { changes } = db
+  return db.transaction(async (tx) => {
+    const { changes } = await tx
       .prepare("UPDATE applications SET status = ? WHERE id = ? AND status NOT IN ('withdrawn', ?)")
       .run(status, applicationId, status);
-    if (changes) emailDecision(db, applicationId);
+    if (changes) await emailDecision(tx, applicationId);
     return changes === 1;
   });
 }
 
-export function applicationFor(db: DatabaseSync, userId: number, opportunityId: number) {
-  const row = db.prepare('SELECT id, status FROM applications WHERE user_id = ? AND opportunity_id = ?').get(userId, opportunityId);
+export async function applicationFor(db: Db, userId: number, opportunityId: number) {
+  const row = await db.prepare('SELECT id, status FROM applications WHERE user_id = ? AND opportunity_id = ?').get(userId, opportunityId);
   return row ? ({ ...row } as { id: number; status: ApplicationStatus }) : null;
 }
 
@@ -167,14 +166,14 @@ export type ApplicationRow = {
   title: string; area: string; pay: string; opportunity_status: OpportunityStatus;
 };
 
-export function applicationsByWorker(db: DatabaseSync, userId: number) {
-  return db
+export async function applicationsByWorker(db: Db, userId: number) {
+  const rows = await db
     .prepare(
       `SELECT a.*, o.title, o.area, o.pay, o.status AS opportunity_status
        FROM applications a JOIN opportunities o ON o.id = a.opportunity_id WHERE a.user_id = ? ORDER BY a.created_at DESC`,
     )
-    .all(userId)
-    .map((r) => ({ ...r }) as ApplicationRow);
+    .all(userId);
+  return rows as ApplicationRow[];
 }
 
 export type Applicant = {
@@ -182,13 +181,13 @@ export type Applicant = {
   name: string; phone: string; area: string; skills: string;
 };
 
-export function applicantsFor(db: DatabaseSync, opportunityId: number) {
-  return db
+export async function applicantsFor(db: Db, opportunityId: number) {
+  const rows = await db
     .prepare(
       `SELECT a.id, a.user_id, a.note, a.status, a.created_at, u.name, p.phone, p.area, p.skills
        FROM applications a JOIN users u ON u.id = a.user_id JOIN profiles p ON p.user_id = a.user_id
        WHERE a.opportunity_id = ? ORDER BY a.status = 'withdrawn', a.id`,
     )
-    .all(opportunityId)
-    .map((r) => ({ ...r }) as Applicant);
+    .all(opportunityId);
+  return rows as Applicant[];
 }

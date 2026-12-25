@@ -32,7 +32,7 @@ const PROMISES = [
 
 export default async function Home() {
   const user = await currentUser();
-  const latest = listOpen(getDb()).slice(0, 4);
+  const latest = (await listOpen(await getDb())).slice(0, 4);
   return (
     <>
       <section className="on-dark overflow-hidden bg-royal-deep text-white">

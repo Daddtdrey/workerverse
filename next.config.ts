@@ -1,5 +1,9 @@
 import type { NextConfig } from 'next';
 
+// Fail the deployment with a clear reason, rather than putting a broken site online.
+if (process.env.VERCEL && !process.env.TURSO_DATABASE_URL)
+  throw new Error('No database is connected. In Vercel, open Storage, add Turso, connect it to this project, then redeploy.');
+
 const config: NextConfig = {
   poweredByHeader: false,
   async headers() {

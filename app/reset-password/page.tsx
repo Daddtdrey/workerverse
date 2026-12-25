@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: 'Choose a new password', referrer: 'n
 
 export default async function ResetPassword({ searchParams }: PageProps<'/reset-password'>) {
   const token = one((await searchParams).token);
-  if (!isResetTokenValid(getDb(), token))
+  if (!(await isResetTokenValid(await getDb(), token)))
     return (
       <div className="page-narrow">
         <h1>This link no longer works</h1>

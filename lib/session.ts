@@ -9,11 +9,11 @@ const COOKIE = 'wu_session';
 
 export const currentUser = cache(async (): Promise<User | null> => {
   const token = (await cookies()).get(COOKIE)?.value;
-  return token ? userForSession(getDb(), token) : null;
+  return token ? userForSession(await getDb(), token) : null;
 });
 
 export async function signIn(userId: number) {
-  const { token, expires } = startSession(getDb(), userId);
+  const { token, expires } = await startSession(await getDb(), userId);
   (await cookies()).set(COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax',
@@ -26,7 +26,7 @@ export async function signIn(userId: number) {
 export async function signOut() {
   const jar = await cookies();
   const token = jar.get(COOKIE)?.value;
-  if (token) endSession(getDb(), token);
+  if (token) await endSession(await getDb(), token);
   jar.delete(COOKIE);
 }
 

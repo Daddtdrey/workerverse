@@ -9,6 +9,9 @@ import { applicantsFor, getOpportunityForAdmin } from '@/lib/opportunities.ts';
 import { requireAdmin } from '@/lib/session.ts';
 import { formatDate, toId } from '@/lib/site.ts';
 
+/** Long enough to send a decision email after its undo window. */
+export const maxDuration = 180;
+
 export const metadata: Metadata = { title: 'Manage opportunity' };
 
 const CHOICES = [['shortlisted', 'Shortlist'], ['accepted', 'Accept'], ['declined', 'Decline'], ['submitted', 'Undo decision']];
@@ -16,9 +19,9 @@ const CHOICES = [['shortlisted', 'Shortlist'], ['accepted', 'Accept'], ['decline
 export default async function ManageOpportunity({ params }: PageProps<'/admin/opportunities/[id]'>) {
   await requireAdmin();
   const id = toId((await params).id);
-  const item = id !== null && getOpportunityForAdmin(getDb(), id);
+  const item = id !== null && await getOpportunityForAdmin(await getDb(), id);
   if (!item) notFound();
-  const applicants = applicantsFor(getDb(), item.id);
+  const applicants = await applicantsFor(await getDb(), item.id);
   return (
     <div className="page">
       <Link className="link" href="/admin">All opportunities</Link>
@@ -29,7 +32,7 @@ export default async function ManageOpportunity({ params }: PageProps<'/admin/op
 
       <section className="mt-10">
         <h2>Applicants ({applicants.length})</h2>
-        {!!applicants.length && <p className="mt-2 text-soft">Workers are emailed 5 minutes after you decide, so you have time to undo a mistake.</p>}
+        {!!applicants.length && <p className="mt-2 text-soft">Workers are emailed 2 minutes after you decide, so you have time to undo a mistake.</p>}
         {applicants.length ? (
           <ul className="rows mt-4">
             {applicants.map((a) => (

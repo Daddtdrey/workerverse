@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: 'Find work' };
 export default async function Opportunities({ searchParams }: PageProps<'/opportunities'>) {
   const query = await searchParams;
   const filter = { q: one(query.q), category: one(query.category), type: one(query.type), area: one(query.area) };
-  const items = listOpen(getDb(), filter);
+  const items = await listOpen(await getDb(), filter);
   const filtered = Object.values(filter).some(Boolean);
   return (
     <>

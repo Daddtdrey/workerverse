@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: 'Opportunities' };
 
 export default async function Admin() {
   await requireAdmin();
-  const items = listForAdmin(getDb());
+  const items = await listForAdmin(await getDb());
   return (
     <div className="page">
       <div className="flex flex-wrap items-center justify-between gap-4">

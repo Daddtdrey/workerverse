@@ -13,14 +13,14 @@ export const metadata: Metadata = { title: 'Worker profile' };
 export default async function WorkerPage({ params }: PageProps<'/admin/workers/[id]'>) {
   await requireAdmin();
   const id = toId((await params).id);
-  const worker = id !== null && getWorker(getDb(), id);
+  const worker = id !== null && await getWorker(await getDb(), id);
   if (!worker) notFound();
   const p = worker.profile;
   const facts = [
     ['Email', worker.email], ['Phone', p?.phone], ['Area', p?.area], ['Talents', p?.categories.join(', ')], ['Skills', p?.skills],
     ['Available', p?.availability], ['Expected pay', p?.expected_pay], ['Joined', formatDate(worker.created_at)],
   ].filter(([, value]) => value);
-  const applications = applicationsByWorker(getDb(), worker.id);
+  const applications = await applicationsByWorker(await getDb(), worker.id);
   return (
     <div className="page">
       <Link className="link" href="/admin/workers">All workers</Link>

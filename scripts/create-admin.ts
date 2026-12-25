@@ -20,7 +20,7 @@ const email = await ask('Email: ');
 const password = await ask('Password (8+ characters, shown as you type): ');
 rl.close();
 
-const result = await createAdmin(getDb(), { name, email, password });
+const result = await createAdmin(await getDb(), { name, email, password });
 if ('error' in result) {
   console.error(`\n${result.error}`);
   process.exitCode = 1;

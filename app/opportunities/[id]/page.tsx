@@ -14,7 +14,7 @@ type Props = PageProps<'/opportunities/[id]'>;
 
 async function load(params: Props['params']) {
   const id = toId((await params).id);
-  return (id !== null && getPublicOpportunity(getDb(), id)) || notFound();
+  return (id !== null && (await getPublicOpportunity(await getDb(), id))) || notFound();
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -50,7 +50,7 @@ export default async function OpportunityPage({ params }: Props) {
 
 async function Apply({ id, open }: { id: number; open: boolean }) {
   const user = await currentUser();
-  const existing = user && applicationFor(getDb(), user.id, id);
+  const existing = user && await applicationFor(await getDb(), user.id, id);
   if (existing && existing.status !== 'withdrawn')
     return <p>You applied for this. <Status value={existing.status} /> <Link className="link" href="/dashboard">See my applications</Link></p>;
   if (!open) return <p>This opportunity is closed. <Link className="link" href="/opportunities">See open work</Link></p>;
@@ -62,7 +62,7 @@ async function Apply({ id, open }: { id: number; open: boolean }) {
       </div>
     );
   if (user.role === 'admin') return <Link className="link" href={`/admin/opportunities/${id}`}>Manage this opportunity</Link>;
-  if (!getProfile(getDb(), user.id))
+  if (!(await getProfile(await getDb(), user.id)))
     return (
       <>
         <p className="mb-4">Finish your profile first, so we know what you can do and how to reach you.</p>

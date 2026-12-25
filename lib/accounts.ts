@@ -1,6 +1,5 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
-import { transaction } from './db.ts';
+import type { Db } from './db.ts';
 import { emailPasswordChanged, emailResetLink } from './emails.ts';
 import { AVAILABILITY, CATEGORIES, MIN_AGE, TIME_ZONE } from './options.ts';
 
@@ -71,11 +70,11 @@ function checkCredentials(name: string, email: string, password: string): Failur
 }
 
 async function insertUser(
-  db: DatabaseSync,
+  db: Db,
   user: { role: 'worker' | 'admin'; name: string; email: string; password: string; dob: string | null },
 ): Promise<Failure | { id: number }> {
   const hash = await hashPassword(user.password);
-  const row = db
+  const row = await db
     .prepare(
       `INSERT INTO users (role, name, email, password_hash, date_of_birth, created_at)
        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (email) DO NOTHING RETURNING id`,
@@ -86,7 +85,7 @@ async function insertUser(
 }
 
 export async function createWorker(
-  db: DatabaseSync,
+  db: Db,
   input: { name: string; email: string; password: string; dob: string },
 ): Promise<Failure | { id: number }> {
   const name = input.name.trim();
@@ -99,7 +98,7 @@ export async function createWorker(
   return insertUser(db, { role: 'worker', name, email, password: input.password, dob: input.dob });
 }
 
-export async function createAdmin(db: DatabaseSync, input: { name: string; email: string; password: string }) {
+export async function createAdmin(db: Db, input: { name: string; email: string; password: string }) {
   const name = input.name.trim();
   const email = cleanEmail(input.email);
   return (
@@ -108,34 +107,44 @@ export async function createAdmin(db: DatabaseSync, input: { name: string; email
   );
 }
 
+/** Makes the first admin from the /setup page. Refused once any admin exists. */
+export function createFirstAdmin(db: Db, input: { name: string; email: string; password: string }) {
+  return db.transaction(async (tx) =>
+    (await hasAdmin(tx)) ? { error: 'An admin account already exists. Log in instead.' } : createAdmin(tx, input),
+  );
+}
+
+export const hasAdmin = async (db: Db) => !!(await db.prepare("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").get());
+
 // Compared against when the email is unknown, so both cases take the same time.
 let decoy: Promise<string> | undefined;
 
-export async function logIn(db: DatabaseSync, rawEmail: string, password: string): Promise<Failure | User> {
+export async function logIn(db: Db, rawEmail: string, password: string): Promise<Failure | User> {
   const email = cleanEmail(rawEmail).slice(0, 200);
   const now = Date.now();
-  db.prepare('DELETE FROM login_failures WHERE at < ?').run(now - FAILURE_WINDOW);
-  const failures = Number(db.prepare('SELECT count(*) AS n FROM login_failures WHERE email = ?').get(email)?.n);
-  if (failures >= MAX_FAILURES) return { error: 'Too many attempts. Wait 15 minutes, then try again.' };
-  // Counted before the slow check, so parallel guesses cannot slip past the limit.
-  db.prepare('INSERT INTO login_failures (email, at) VALUES (?, ?)').run(email, now);
+  await db.prepare('DELETE FROM login_failures WHERE at < ?').run(now - FAILURE_WINDOW);
+  // Counted before the slow check, and in one step, so parallel guesses cannot slip past the limit.
+  const { changes } = await db
+    .prepare('INSERT INTO login_failures (email, at) SELECT ?, ? WHERE (SELECT count(*) FROM login_failures WHERE email = ?) < ?')
+    .run(email, now, email, MAX_FAILURES);
+  if (!changes) return { error: 'Too many attempts. Wait 15 minutes, then try again.' };
 
-  const row = db.prepare('SELECT id, role, name, email, password_hash FROM users WHERE email = ?').get(email);
+  const row = await db.prepare('SELECT id, role, name, email, password_hash FROM users WHERE email = ?').get(email);
   const stored = row ? String(row.password_hash) : await (decoy ??= hashPassword('decoy'));
   const matches = password.length <= 200 && (await verifyPassword(password, stored));
   if (!row || !matches) return { error: 'That email and password do not match. Check both and try again.' };
 
-  db.prepare('DELETE FROM login_failures WHERE email = ?').run(email);
+  await db.prepare('DELETE FROM login_failures WHERE email = ?').run(email);
   return { id: Number(row.id), role: row.role as User['role'], name: String(row.name), email };
 }
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
-export function startSession(db: DatabaseSync, userId: number) {
+export async function startSession(db: Db, userId: number) {
   const token = randomBytes(32).toString('base64url');
   const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
-  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
+  await db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+  await db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
     hashToken(token),
     userId,
     expires.getTime(),
@@ -143,12 +152,12 @@ export function startSession(db: DatabaseSync, userId: number) {
   return { token, expires };
 }
 
-export function endSession(db: DatabaseSync, token: string) {
-  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+export async function endSession(db: Db, token: string) {
+  await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
 }
 
-export function userForSession(db: DatabaseSync, token: string): User | null {
-  const row = db
+export async function userForSession(db: Db, token: string): Promise<User | null> {
+  const row = await db
     .prepare(
       `SELECT u.id, u.role, u.name, u.email FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.expires_at > ?`,
@@ -161,53 +170,51 @@ const RESET_LIFETIME = 3_600_000;
 const MAX_RESETS_PER_HOUR = 3;
 
 /** Emails a reset link if the account exists. Says nothing either way, so nobody can probe who has joined. */
-export function requestPasswordReset(db: DatabaseSync, rawEmail: string) {
+export async function requestPasswordReset(db: Db, rawEmail: string) {
   const now = Date.now();
-  db.prepare('DELETE FROM password_resets WHERE expires_at < ?').run(now);
-  const user = db.prepare('SELECT id, name, email FROM users WHERE email = ?').get(cleanEmail(rawEmail));
+  await db.prepare('DELETE FROM password_resets WHERE expires_at < ?').run(now);
+  const user = await db.prepare('SELECT id, name, email FROM users WHERE email = ?').get(cleanEmail(rawEmail));
   if (!user) return;
-  const recent = db.prepare('SELECT count(*) AS n FROM password_resets WHERE user_id = ?').get(user.id);
-  if (Number(recent?.n) >= MAX_RESETS_PER_HOUR) return;
   const token = randomBytes(32).toString('base64url');
-  transaction(db, () => {
-    db.prepare('INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
-      hashToken(token), user.id, now + RESET_LIFETIME,
-    );
-    emailResetLink(db, { name: String(user.name), email: String(user.email) }, token);
+  await db.transaction(async (tx) => {
+    const { changes } = await tx
+      .prepare('INSERT INTO password_resets (token_hash, user_id, expires_at) SELECT ?, ?, ? WHERE (SELECT count(*) FROM password_resets WHERE user_id = ?) < ?')
+      .run(hashToken(token), user.id, now + RESET_LIFETIME, user.id, MAX_RESETS_PER_HOUR);
+    if (changes) await emailResetLink(tx, { name: String(user.name), email: String(user.email) }, token);
   });
 }
 
 const EXPIRED: Failure = { error: 'This link has expired or was already used. Ask for a new one.' };
 
-export function isResetTokenValid(db: DatabaseSync, token: string) {
-  return !!db.prepare('SELECT 1 FROM password_resets WHERE token_hash = ? AND expires_at > ?').get(hashToken(token), Date.now());
+export async function isResetTokenValid(db: Db, token: string) {
+  return !!(await db.prepare('SELECT 1 FROM password_resets WHERE token_hash = ? AND expires_at > ?').get(hashToken(token), Date.now()));
 }
 
 /** Sets the new password, uses up every reset link, and logs the account out everywhere. */
-export async function resetPassword(db: DatabaseSync, token: string, password: string): Promise<Failure | { ok: true }> {
+export async function resetPassword(db: Db, token: string, password: string): Promise<Failure | { ok: true }> {
   const problem = badPassword(password);
   if (problem) return problem;
-  if (!isResetTokenValid(db, token)) return EXPIRED;
+  if (!(await isResetTokenValid(db, token))) return EXPIRED;
   const hash = await hashPassword(password);
-  return transaction(db, () => {
-    const row = db
+  return db.transaction(async (tx) => {
+    const row = await tx
       .prepare('DELETE FROM password_resets WHERE token_hash = ? AND expires_at > ? RETURNING user_id')
       .get(hashToken(token), Date.now());
     if (!row) return EXPIRED;
-    const user = db.prepare('UPDATE users SET password_hash = ? WHERE id = ? RETURNING name, email').get(hash, row.user_id)!;
-    db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(row.user_id);
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
-    db.prepare('DELETE FROM login_failures WHERE email = ?').run(user.email);
-    emailPasswordChanged(db, { name: String(user.name), email: String(user.email) });
+    const user = (await tx.prepare('UPDATE users SET password_hash = ? WHERE id = ? RETURNING name, email').get(hash, row.user_id))!;
+    await tx.prepare('DELETE FROM password_resets WHERE user_id = ?').run(row.user_id);
+    await tx.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
+    await tx.prepare('DELETE FROM login_failures WHERE email = ?').run(user.email);
+    await emailPasswordChanged(tx, { name: String(user.name), email: String(user.email) });
     return { ok: true };
   });
 }
 
-export function saveProfile(
-  db: DatabaseSync,
+export async function saveProfile(
+  db: Db,
   userId: number,
   input: Omit<Profile, 'links'> & { links: string },
-): Failure | { ok: true } {
+): Promise<Failure | { ok: true }> {
   const phone = nigerianMobile(input.phone);
   const area = input.area.trim();
   const skills = input.skills.trim();
@@ -229,7 +236,7 @@ export function saveProfile(
   if (links.length > 5 || badLink)
     return { error: 'Add up to 5 full links, each starting with https://', field: 'links' };
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO profiles (user_id, phone, area, categories, skills, bio, availability, expected_pay, links, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (user_id) DO UPDATE SET phone = excluded.phone, area = excluded.area, categories = excluded.categories,
@@ -242,8 +249,8 @@ export function saveProfile(
   return { ok: true };
 }
 
-export function getProfile(db: DatabaseSync, userId: number): Profile | null {
-  const row = db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(userId);
+export async function getProfile(db: Db, userId: number): Promise<Profile | null> {
+  const row = await db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(userId);
   if (!row) return null;
   return {
     phone: String(row.phone),
@@ -259,8 +266,8 @@ export function getProfile(db: DatabaseSync, userId: number): Profile | null {
 
 export type WorkerRow = { id: number; name: string; email: string; created_at: string; area: string | null; skills: string | null };
 
-export function listWorkers(db: DatabaseSync, search = ''): WorkerRow[] {
-  return db
+export async function listWorkers(db: Db, search = ''): Promise<WorkerRow[]> {
+  const rows = await db
     .prepare(
       `SELECT u.id, u.name, u.email, u.created_at, p.area, p.skills
        FROM users u LEFT JOIN profiles p ON p.user_id = u.id
@@ -268,13 +275,13 @@ export function listWorkers(db: DatabaseSync, search = ''): WorkerRow[] {
          AND instr(lower(u.name || ' ' || u.email || ' ' || coalesce(p.area, '') || ' ' || coalesce(p.skills, '') || ' ' || coalesce(p.categories, '')), lower(?)) > 0
        ORDER BY u.id DESC LIMIT 200`,
     )
-    .all(search.trim())
-    .map((r) => ({ ...r }) as WorkerRow);
+    .all(search.trim());
+  return rows as WorkerRow[];
 }
 
-export function getWorker(db: DatabaseSync, id: number) {
-  const row = db.prepare("SELECT id, name, email, created_at FROM users WHERE id = ? AND role = 'worker'").get(id);
+export async function getWorker(db: Db, id: number) {
+  const row = await db.prepare("SELECT id, name, email, created_at FROM users WHERE id = ? AND role = 'worker'").get(id);
   return row
-    ? { id, name: String(row.name), email: String(row.email), created_at: String(row.created_at), profile: getProfile(db, id) }
+    ? { id, name: String(row.name), email: String(row.email), created_at: String(row.created_at), profile: await getProfile(db, id) }
     : null;
 }

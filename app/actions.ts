@@ -3,11 +3,12 @@
 import { refresh } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { after } from 'next/server';
-import { createWorker, getProfile, logIn, requestPasswordReset, resetPassword, saveProfile, type Failure } from '@/lib/accounts.ts';
+import { createFirstAdmin, createWorker, getProfile, logIn, requestPasswordReset, resetPassword, saveProfile, type Failure } from '@/lib/accounts.ts';
 import { getDb } from '@/lib/db.ts';
-import { flushOutbox } from '@/lib/mailer.ts';
+import { flushAfterDecision, flushOutbox } from '@/lib/mailer.ts';
 import { apply, saveOpportunity, setApplicationStatus, withdraw } from '@/lib/opportunities.ts';
 import { requireAdmin, requireWorker, signIn, signOut } from '@/lib/session.ts';
+import { isSetupCode } from '@/lib/setup.ts';
 
 export type FormState = (Partial<Failure> & { ok?: string }) | null;
 
@@ -23,7 +24,7 @@ const returnTo = (form: FormData) => {
 };
 
 export async function signupAction(_: FormState, form: FormData): Promise<FormState> {
-  const result = await createWorker(getDb(), {
+  const result = await createWorker(await getDb(), {
     name: text(form, 'name'),
     email: text(form, 'email'),
     password: text(form, 'password'),
@@ -35,8 +36,20 @@ export async function signupAction(_: FormState, form: FormData): Promise<FormSt
   redirect(next ? `/profile?next=${next}` : '/profile');
 }
 
+export async function setupAction(_: FormState, form: FormData): Promise<FormState> {
+  if (!isSetupCode(text(form, 'code'))) return { error: 'That setup code is not right. Copy SETUP_CODE from your Vercel settings.', field: 'code' };
+  const result = await createFirstAdmin(await getDb(), {
+    name: text(form, 'name'),
+    email: text(form, 'email'),
+    password: text(form, 'password'),
+  });
+  if ('error' in result) return result;
+  await signIn(result.id);
+  redirect('/admin');
+}
+
 export async function loginAction(_: FormState, form: FormData): Promise<FormState> {
-  const result = await logIn(getDb(), text(form, 'email'), text(form, 'password'));
+  const result = await logIn(await getDb(), text(form, 'email'), text(form, 'password'));
   if ('error' in result) return result;
   await signIn(result.id);
   redirect(result.role === 'admin' ? '/admin' : (returnTo(form) ?? '/dashboard'));
@@ -45,13 +58,16 @@ export async function loginAction(_: FormState, form: FormData): Promise<FormSta
 export async function forgotPasswordAction(_: FormState, form: FormData): Promise<FormState> {
   const email = text(form, 'email').trim();
   if (!email.includes('@')) return { error: 'Enter the email address you joined with.', field: 'email' };
-  requestPasswordReset(getDb(), email);
-  after(flushOutbox);
+  // Done after the reply, so its speed does not reveal whether the account exists.
+  after(async () => {
+    await requestPasswordReset(await getDb(), email);
+    await flushOutbox();
+  });
   return { ok: 'If that email has an account, a reset link is on its way. Check your spam folder too.' };
 }
 
 export async function resetPasswordAction(_: FormState, form: FormData): Promise<FormState> {
-  const result = await resetPassword(getDb(), text(form, 'token'), text(form, 'password'));
+  const result = await resetPassword(await getDb(), text(form, 'token'), text(form, 'password'));
   if ('error' in result) return result;
   after(flushOutbox);
   await signOut();
@@ -65,8 +81,8 @@ export async function logoutAction() {
 
 export async function profileAction(_: FormState, form: FormData): Promise<FormState> {
   const user = await requireWorker();
-  const isNew = !getProfile(getDb(), user.id);
-  const result = saveProfile(getDb(), user.id, {
+  const isNew = !(await getProfile(await getDb(), user.id));
+  const result = await saveProfile(await getDb(), user.id, {
     phone: text(form, 'phone'),
     area: text(form, 'area'),
     categories: form.getAll('categories').map(String),
@@ -84,7 +100,7 @@ export async function profileAction(_: FormState, form: FormData): Promise<FormS
 
 export async function applyAction(_: FormState, form: FormData): Promise<FormState> {
   const user = await requireWorker();
-  const result = apply(getDb(), user.id, Number(text(form, 'opportunity')), text(form, 'note'));
+  const result = await apply(await getDb(), user.id, Number(text(form, 'opportunity')), text(form, 'note'));
   if ('error' in result) return result;
   after(flushOutbox);
   redirect('/dashboard?applied=1');
@@ -92,15 +108,15 @@ export async function applyAction(_: FormState, form: FormData): Promise<FormSta
 
 export async function withdrawAction(form: FormData) {
   const user = await requireWorker();
-  withdraw(getDb(), user.id, Number(text(form, 'application')));
+  await withdraw(await getDb(), user.id, Number(text(form, 'application')));
   refresh();
 }
 
 export async function opportunityAction(_: FormState, form: FormData): Promise<FormState> {
   await requireAdmin();
   const id = text(form, 'id') ? Number(text(form, 'id')) : undefined;
-  const result = saveOpportunity(
-    getDb(),
+  const result = await saveOpportunity(
+    await getDb(),
     {
       title: text(form, 'title'),
       category: text(form, 'category'),
@@ -123,6 +139,7 @@ export async function opportunityAction(_: FormState, form: FormData): Promise<F
 
 export async function applicationStatusAction(form: FormData) {
   await requireAdmin();
-  setApplicationStatus(getDb(), Number(text(form, 'application')), text(form, 'status'));
+  await setApplicationStatus(await getDb(), Number(text(form, 'application')), text(form, 'status'));
+  after(flushAfterDecision);
   refresh();
 }

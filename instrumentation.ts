@@ -9,6 +9,7 @@ export async function register() {
         ? 'Email is not set up, so nothing will be sent. Set SMTP_HOST and EMAIL_FROM.'
         : 'Email is not set up. Emails are saved in data/emails instead of being sent.',
     );
-  // Picks up delayed decisions and retries.
+  // Picks up delayed decisions and retries. Vercel has no lasting process, so it uses app/api/send-emails instead.
+  if (process.env.VERCEL) return;
   setInterval(flushOutbox, 20_000).unref();
 }

@@ -12,14 +12,14 @@ export const metadata: Metadata = { title: 'My applications' };
 
 export default async function Dashboard({ searchParams }: PageProps<'/dashboard'>) {
   const user = await requireWorker();
-  const applications = applicationsByWorker(getDb(), user.id);
+  const applications = await applicationsByWorker(await getDb(), user.id);
   return (
     <div className="page">
       <h1>My applications</h1>
       {(await searchParams).applied && (
         <p role="status" className="mt-6 rounded-lg bg-[#e6f4ec] px-4 py-3 font-semibold text-good">Application sent. We’ll contact you if you’re chosen.</p>
       )}
-      {!getProfile(getDb(), user.id) && (
+      {!(await getProfile(await getDb(), user.id)) && (
         <p className="mt-6 rounded-lg bg-[#fff1c9] px-4 py-3">You need a profile before you can apply. <Link className="link" href="/profile">Finish my profile</Link></p>
       )}
       <div className="mt-8">
