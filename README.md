@@ -30,6 +30,9 @@ retried for up to 48 hours. Decisions wait 2 minutes so an admin can undo them. 
    `EMAIL_FROM` when you have an email account, and `SITE_URL` if you use your own domain.
 3. Redeploy, open `/setup` on the live site and create the admin account. Then delete `SETUP_CODE`.
 
+4. For photo and CV uploads, open Storage, create a **private** Blob store, connect it and redeploy. Uploads stay
+   hidden until this is done.
+
 Functions run in Dublin (`vercel.json`), so keep the database in Ireland. Failed emails are retried whenever another
 email is sent, and once a day.
 
@@ -44,6 +47,7 @@ email is sent, and once a day.
 - `lib/accounts.ts`: sign-up, login, sessions, profiles
 - `lib/opportunities.ts`: opportunities and applications
 - `lib/emails.ts`: the wording of every email, and the queue
+- `lib/files.ts`, `lib/storage.ts`: photos and CVs, who may open them, and where they are kept
 - `lib/options.ts`: talent types, job types and the minimum age
 - `app/`: pages, with form handling in `app/actions.ts`
 - `lib/db.ts`: the database, a file on your computer or Turso when online

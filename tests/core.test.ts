@@ -3,8 +3,15 @@ import { test } from 'node:test';
 import * as acc from '../lib/accounts.ts';
 import { openFile, openRemote, type Db } from '../lib/db.ts';
 import { DECISION_DELAY, sendDue, type OutgoingEmail } from '../lib/emails.ts';
+import { mkdtempSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import * as files from '../lib/files.ts';
 import * as opp from '../lib/opportunities.ts';
 import { isSetupCode } from '../lib/setup.ts';
+import { load } from '../lib/storage.ts';
+
+process.env.FILES_PATH = mkdtempSync(path.join(tmpdir(), 'wu-files-'));
 
 const person = { name: 'Ada Test', email: 'Ada@Example.com ', password: 'long-enough', dob: '2000-02-01' };
 const profile = {
@@ -20,7 +27,7 @@ const remote = process.env.TEST_DATABASE_URL;
 async function freshDb(): Promise<Db> {
   if (!remote) return openFile(':memory:');
   const db = await openRemote(remote);
-  for (const table of ['outbox', 'applications', 'opportunities', 'password_resets', 'login_failures', 'sessions', 'profiles', 'users'])
+  for (const table of ['uploads', 'files', 'outbox', 'applications', 'opportunities', 'password_resets', 'login_failures', 'sessions', 'profiles', 'users'])
     await db.exec(`DELETE FROM ${table}`);
   return db;
 }
@@ -199,4 +206,42 @@ test('setup code must be long and exact', () => {
   assert.equal(isSetupCode(' a-long-enough-code-1 '), true);
   delete process.env.SETUP_CODE;
   assert.equal(isSetupCode(''), false);
+});
+
+test('uploads: checked, limited, replaced and private', async () => {
+  const db = await freshDb();
+  const id = idOf(await acc.createWorker(db, person));
+  const otherId = idOf(await acc.createWorker(db, { ...person, email: 'b@example.com' }));
+  const viewer = (id: number, role: acc.User['role'] = 'worker') => ({ id, role, name: '', email: '' });
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 1]);
+  const pdf = Buffer.from('%PDF-1.7 hello');
+  const onDisk = () => readdirSync(path.join(process.env.FILES_PATH!, 'workers', String(id))).length;
+  const fileId = (r: object) => { assert.ok('id' in r, JSON.stringify(r)); return r.id as string; };
+
+  for (const [kind, bytes] of [['cv', jpg], ['photo', pdf], ['photo', Buffer.from('<svg/>')], ['photo', Buffer.alloc(0)], ['../x', jpg], ['cv', Buffer.concat([pdf, Buffer.alloc(4 * 1024 * 1024)])]] as const)
+    assert.ok('error' in (await files.addFile(db, id, kind, 'x', bytes)), kind);
+
+  const first = fileId(await files.addFile(db, id, 'cv', '../../my\n cv.pdf', pdf));
+  assert.equal((await files.listFiles(db, id))[0].name, '.... my cv.pdf'.replace(' ', ''));
+  const second = fileId(await files.addFile(db, id, 'cv', 'new.pdf', pdf));
+  assert.deepEqual((await files.listFiles(db, id)).map((f) => f.id), [second], 'a new CV replaces the old one');
+  assert.equal(onDisk(), 1);
+  assert.equal(await files.findFileFor(db, viewer(id), first), null);
+
+  const found = await files.findFileFor(db, viewer(id), second);
+  assert.equal(Buffer.from((await load(found!.key)) as Uint8Array).toString(), pdf.toString());
+  assert.equal(await files.findFileFor(db, viewer(otherId), second), null, 'other workers cannot open it');
+  assert.ok(await files.findFileFor(db, viewer(99, 'admin'), second));
+  assert.equal(await files.removeFile(db, otherId, second), false, 'or delete it');
+
+  const many = await Promise.all(Array.from({ length: 8 }, () => files.addFile(db, id, 'work', 'w.jpg', jpg)));
+  assert.equal(many.filter((r) => 'id' in r).length, 5);
+  assert.equal(onDisk(), 6, 'refused uploads leave nothing behind');
+  assert.equal(await files.removeFile(db, id, second), true);
+  assert.equal(onDisk(), 5);
+  let last: object = {};
+  for (let i = 0; i < 30; i++) last = await files.addFile(db, id, 'photo', 'p.jpg', jpg);
+  assert.match((last as acc.Failure).error, /tomorrow/);
+  await files.removeAllFiles(db, [id]);
+  assert.equal(onDisk(), 0);
 });

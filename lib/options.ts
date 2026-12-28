@@ -20,3 +20,7 @@ export const ADMIN_STATUSES = ['submitted', 'shortlisted', 'accepted', 'declined
 
 export const MIN_AGE = 18;
 export const TIME_ZONE = 'Africa/Lagos';
+
+export type FileKind = 'photo' | 'cv' | 'work';
+export const MAX_WORK_PHOTOS = 5;
+export const MAX_FILE_BYTES = 4 * 1024 * 1024; // Vercel refuses requests over 4.5 MB.

@@ -74,6 +74,19 @@ CREATE TABLE IF NOT EXISTS applications (
   created_at TEXT NOT NULL,
   UNIQUE (opportunity_id, user_id)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS files (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('photo', 'cv', 'work')),
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS files_user ON files (user_id, kind);
+CREATE TABLE IF NOT EXISTS uploads (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS uploads_user ON uploads (user_id, at);
 `;
 
 export type Value = string | number | null;

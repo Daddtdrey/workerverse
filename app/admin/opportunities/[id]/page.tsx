@@ -38,10 +38,11 @@ export default async function ManageOpportunity({ params }: PageProps<'/admin/op
             {applicants.map((a) => (
               <li key={a.id} className="py-6">
                 <div className="flex flex-wrap items-center gap-3">
+                  {a.photo_id && <img src={`/api/files/${a.photo_id}`} alt="" width={48} height={48} loading="lazy" className="size-12 rounded-full object-cover" />}
                   <h3 className="text-xl wrap-anywhere"><Link className="link" href={`/admin/workers/${a.user_id}`}>{a.name}</Link></h3>
                   <Status value={a.status} />
                 </div>
-                <p className="mt-1 text-soft wrap-anywhere">{a.skills}. {a.area}. Applied {formatDate(a.created_at)}. <a className="link" href={`tel:${a.phone.replace(/[^\d+]/g, '')}`}>{a.phone}</a></p>
+                <p className="mt-1 text-soft wrap-anywhere">{a.skills}. {a.area}. Applied {formatDate(a.created_at)}. <a className="link" href={`tel:${a.phone.replace(/[^\d+]/g, '')}`}>{a.phone}</a>{a.cv_id && <>. <a className="link" href={`/api/files/${a.cv_id}`} aria-label={`Download CV: ${a.name}`}>Download CV</a></>}</p>
                 <p className="mt-3 max-w-prose whitespace-pre-line wrap-anywhere">{a.note}</p>
                 {a.status !== 'withdrawn' && (
                   <form action={applicationStatusAction} className="mt-4 flex flex-wrap gap-2">

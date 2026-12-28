@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createWorker, saveProfile } from '../lib/accounts.ts';
 import { getDb } from '../lib/db.ts';
+import { removeAllFiles } from '../lib/files.ts';
 import { saveOpportunity } from '../lib/opportunities.ts';
 
 if (existsSync('.env.local')) process.loadEnvFile('.env.local');
@@ -63,6 +64,7 @@ const demoJobs = `SELECT id FROM opportunities WHERE employer_note LIKE '${TAG}%
 const demoUsers = `SELECT id FROM users WHERE email LIKE '%${DOMAIN}'`;
 
 async function remove() {
+  await removeAllFiles(db, (await db.prepare(demoUsers).all()).map((r) => Number(r.id)));
   await db.transaction(async (tx) => {
     await tx.exec(`DELETE FROM outbox WHERE recipient LIKE '%${DOMAIN}'`);
     await tx.exec(`DELETE FROM applications WHERE opportunity_id IN (${demoJobs}) OR user_id IN (${demoUsers})`);

@@ -178,13 +178,15 @@ export async function applicationsByWorker(db: Db, userId: number) {
 
 export type Applicant = {
   id: number; user_id: number; note: string; status: ApplicationStatus; created_at: string;
-  name: string; phone: string; area: string; skills: string;
+  name: string; phone: string; area: string; skills: string; photo_id: string | null; cv_id: string | null;
 };
 
 export async function applicantsFor(db: Db, opportunityId: number) {
   const rows = await db
     .prepare(
-      `SELECT a.id, a.user_id, a.note, a.status, a.created_at, u.name, p.phone, p.area, p.skills
+      `SELECT a.id, a.user_id, a.note, a.status, a.created_at, u.name, p.phone, p.area, p.skills,
+         (SELECT id FROM files WHERE user_id = a.user_id AND kind = 'photo') AS photo_id,
+         (SELECT id FROM files WHERE user_id = a.user_id AND kind = 'cv') AS cv_id
        FROM applications a JOIN users u ON u.id = a.user_id JOIN profiles p ON p.user_id = a.user_id
        WHERE a.opportunity_id = ? ORDER BY a.status = 'withdrawn', a.id`,
     )
